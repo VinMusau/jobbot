@@ -1,0 +1,57 @@
+# GitHub auto-disables scheduled workflows in repositories with no activity
+# for 60 days. This job makes a trivial commit every ~45 days so the cron in
+# digest.yml is never disabled for inactivity.
+#
+# It also re-enables both workflows via the API, which covers the case where
+# the disable already happened (requires an ADMIN-scoped PAT in
+# WORKFLOW_ADMIN_TOKEN; the step is skipped when that secret is absent).
+name: Keepalive
+
+on:
+  schedule:
+    - cron: "0 5 1,16 * *"   # 1st and 16th of the month, 05:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Use the default GITHUB_TOKEN so the push is attributed to the bot
+          # and does not itself restart this workflow.
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Re-enable disabled workflows
+        if: ${{ secrets.WORKFLOW_ADMIN_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          for id in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" \
+                        --jq '.workflows[] | select(.state != "active") | .id'); do
+            echo "Re-enabling workflow $id"
+            gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/$id/enable"
+          done
+
+      - name: Bump heartbeat
+        run: |
+          set -euo pipefail
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/keepalive.txt
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/keepalive.txt
+          if git diff --cached --quiet; then
+            echo "No change; nothing to commit."
+          else
+            git commit -m "chore: keepalive heartbeat"
+            git push
+          fi
