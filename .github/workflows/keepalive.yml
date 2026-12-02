@@ -1,6 +1,6 @@
 # GitHub auto-disables scheduled workflows in repositories with no activity
-# for 60 days. This job makes a trivial commit every ~45 days so the cron in
-# digest.yml is never disabled for inactivity.
+# for 60 days. This job makes a trivial commit twice a month (1st and 16th)
+# so the cron in digest.yml is never disabled for inactivity.
 #
 # It also re-enables both workflows via the API, which covers the case where
 # the disable already happened (requires an ADMIN-scoped PAT in
@@ -17,7 +17,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: keepalive
+  group: keepalive-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -43,8 +43,9 @@ jobs:
             exit 0
           fi
           export GH_TOKEN="$WORKFLOW_ADMIN_TOKEN"
-          for id in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" \
-                        --jq '.workflows[] | select(.state != "active") | .id'); do
+          ids=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" \
+                  --jq '.workflows[] | select(.state != "active") | .id')
+          for id in $ids; do
             echo "Re-enabling workflow $id"
             gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/$id/enable"
           done
@@ -53,14 +54,38 @@ jobs:
       - name: Bump heartbeat
         run: |
           set -euo pipefail
-          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/keepalive.txt
+          if [ "${GITHUB_REF_TYPE:-}" != "branch" ]; then
+            echo "Not running on a branch ref (${GITHUB_REF:-unknown}); skipping heartbeat commit."
+            exit 0
+          fi
+
+          branch="${GITHUB_REF_NAME}"
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .github/keepalive.txt
-          if git diff --cached --quiet; then
-            echo "No change; nothing to commit."
-          else
+
+          for attempt in 1 2 3; do
+            # Sync to the remote tip before editing .github/keepalive.txt so stale
+            # checkout SHAs (e.g. queued runs or concurrent pushes) never conflict
+            # or fail with a non-fast-forward rejection.
+            git fetch --depth=1 origin "$branch"
+            git checkout -B "$branch" FETCH_HEAD
+
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/keepalive.txt
+            git add .github/keepalive.txt
+            if git diff --cached --quiet; then
+              echo "No change; nothing to commit."
+              exit 0
+            fi
+
             git commit -m "chore: keepalive heartbeat"
-            git push
-          fi
+            if git push origin "HEAD:refs/heads/$branch"; then
+              exit 0
+            fi
+
+            echo "Push rejected on attempt $attempt; retrying..."
+            sleep 2
+          done
+
+          echo "::error::Failed to push keepalive heartbeat after 3 attempts."
+          exit 1
 
