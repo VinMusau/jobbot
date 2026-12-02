@@ -31,16 +31,24 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Re-enable disabled workflows
-        if: ${{ secrets.WORKFLOW_ADMIN_TOKEN != '' }}
+        # NOTE: `secrets` is not available in a step-level `if:` — referencing it
+        # there is a hard parse error. Expose it via `env:` and test the variable
+        # inside the script instead. Without the secret this step no-ops.
         env:
-          GH_TOKEN: ${{ secrets.WORKFLOW_ADMIN_TOKEN }}
+          WORKFLOW_ADMIN_TOKEN: ${{ secrets.WORKFLOW_ADMIN_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "${WORKFLOW_ADMIN_TOKEN:-}" ]; then
+            echo "WORKFLOW_ADMIN_TOKEN not set; skipping workflow re-enable."
+            exit 0
+          fi
+          export GH_TOKEN="$WORKFLOW_ADMIN_TOKEN"
           for id in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" \
                         --jq '.workflows[] | select(.state != "active") | .id'); do
             echo "Re-enabling workflow $id"
             gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/$id/enable"
           done
+          echo "Done."
 
       - name: Bump heartbeat
         run: |
@@ -55,3 +63,4 @@ jobs:
             git commit -m "chore: keepalive heartbeat"
             git push
           fi
+
