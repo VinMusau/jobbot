@@ -44,8 +44,12 @@ Gmail SMTP digest (jobs scoring ≥ MIN_SCORE)
 | `sources.py`   | All scrapers, returns normalized job dicts |
 | `ai_filter.py` | Regex pre-filter + Groq scoring            |
 | `emailer.py`   | Gmail SMTP digest sender                   |
-| `db.py`        | SQLite storage + dedupe                    |
-| `jobs.db`      | Local DB (gitignored, cached in Actions)   |
+| `db.py`        | Postgres (Supabase) storage + dedupe       |
+| `app.py`       | FastAPI web UI (browse, score, resumes)    |
+| `cv.py`        | CV parsing + per-job match scoring         |
+
+> The SQLite `jobs.db` is gone — storage now lives in Postgres via
+> `DATABASE_URL`, so there is no local DB file to cache or commit.
 
 ## Setup
 
@@ -69,6 +73,7 @@ Gmail SMTP digest (jobs scoring ≥ MIN_SCORE)
 
    | Variable             | Description                                      |
    | -------------------- | ------------------------------------------------ |
+   | `DATABASE_URL`       | Postgres connection string (Supabase)            |
    | `GROQ_API_KEY`       | [Groq API key](https://console.groq.com)         |
    | `GMAIL_USER`         | Full Gmail address                               |
    | `GMAIL_APP_PASSWORD` | 16-character app password (not account password) |
@@ -100,21 +105,36 @@ JobBot runs on GitHub Actions using:
 .github/workflows/digest.yml
 ```
 
-Add the same environment variables as **repository secrets**.
+Add the same environment variables as **repository secrets**:
+
+`DATABASE_URL`, `GROQ_API_KEY`, `GROQ_MODEL`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `TO_EMAIL`
+
+The workflow fails fast with a clear error if any required secret is missing.
 
 You can trigger the workflow manually from the **Actions** tab to test it.
+
+### Keeping the schedule alive
+
+GitHub disables scheduled workflows in repositories that see no activity for
+60 days. `.github/workflows/keepalive.yml` commits a timestamp to
+`.github/keepalive.txt` on the 1st and 16th of each month, which keeps the daily
+digest enabled.
+
+If a workflow does get disabled, add a fine-grained PAT with **Actions: write**
+as the `WORKFLOW_ADMIN_TOKEN` secret and the keepalive job will re-enable it
+automatically on its next run.
 
 ## Tuning
 
 * **Too few emails?** Lower `MIN_SCORE` to `6`, or loosen `SOFTWARE_HINTS` in `ai_filter.py`.
 * **Too many junk roles?** Raise `MIN_SCORE` to `8`, or tighten `SENIOR_BLOCK`.
 * **A source returns 0 for days?** Selectors broke. Dump the page HTML and re-inspect.
-* **Duplicate emails?** `actions/cache` isn't restoring `jobs.db` — migrate to Postgres.
+* **Duplicate emails?** Check `db.mark_emailed` is writing the `emailed` flag after a send.
 
 ## Roadmap
 
-* [ ] Migrate to Postgres (Supabase) — kills the Actions cache fragility
-* [ ] Web UI (FastAPI + Jinja2 + HTMX) to browse/filter jobs
+* [x] Migrate to Postgres (Supabase) — kills the Actions cache fragility
+* [x] Web UI (FastAPI + Jinja2) to browse/filter jobs
 * [ ] CV upload + per-job match scoring
 * [ ] Application tracking (applied → interview → offer funnel)
 

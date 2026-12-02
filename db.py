@@ -2,7 +2,12 @@ import os, hashlib
 import psycopg
 from psycopg.rows import dict_row
 
-DATABASE_URL = os.environ["DATABASE_URL"]
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if not DATABASE_URL:
+    raise RuntimeError(
+        "DATABASE_URL is not set. Add it to your .env locally, or as a "
+        "repository secret for GitHub Actions."
+    )
 
 
 def conn():
